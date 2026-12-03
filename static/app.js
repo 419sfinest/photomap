@@ -100,6 +100,21 @@
     statusEl.className = "status" + (kind ? " " + kind : "");
   }
 
+  function reportClientError(message) {
+    const text = "failed: " + (message || "unexpected error");
+    setStatus(text, "err");
+    setCameraStatus(text);
+  }
+
+  window.addEventListener("error", (event) => {
+    if (event.target && event.target !== window) return;
+    reportClientError(event.message || "script error");
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    reportClientError((reason && (reason.message || String(reason))) || "unhandled error");
+  });
+
   function escapeHtml(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -149,50 +164,138 @@
     cameraStatus.textContent = message || "";
   }
 
+  const GEO_WAIT_MS = 10000;
   let locPromise = null;
+  let cameraBusy = false;
+
+  function settleWithin(promise, ms, fallback) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(fallback), ms);
+      Promise.resolve(promise).then(
+        (value) => finish(value),
+        () => finish(fallback)
+      );
+    });
+  }
+
+  function showLocationResult(result) {
+    if (cameraBusy) return;
+    if (result && result.ok) {
+      const meters = Math.round(result.accuracy);
+      const label = Number.isFinite(meters) ? `Location +/- ${meters} m` : "Location ready";
+      setCameraStatus(label);
+      setStatus(label);
+    } else {
+      const reason = (result && result.error) || "unavailable";
+      setCameraStatus(`Location unavailable: ${reason}`);
+      setStatus(`Location unavailable: ${reason}`, "warn");
+    }
+  }
 
   function requestLocation() {
     setCameraStatus("Getting location...");
+    setStatus("Getting location...");
+    const fallback = { ok: false, error: "timed out" };
     if (!navigator.geolocation) {
       const result = { ok: false, error: "geolocation not supported" };
-      setCameraStatus("Location unavailable: geolocation not supported");
+      showLocationResult(result);
       locPromise = Promise.resolve(result);
       return locPromise;
     }
     if (!window.isSecureContext && !/^(localhost|127\.0\.0\.1)$/i.test(location.hostname)) {
       const result = { ok: false, error: "needs HTTPS" };
-      setCameraStatus("Location unavailable: needs HTTPS");
+      showLocationResult(result);
       locPromise = Promise.resolve(result);
       return locPromise;
     }
-    locPromise = new Promise((resolve) => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const result = {
-            ok: true,
-            lat: pos.coords.latitude,
-            lon: pos.coords.longitude,
-            accuracy: pos.coords.accuracy,
-          };
-          const meters = Math.round(pos.coords.accuracy);
-          setCameraStatus(`Location +/- ${meters} m`);
-          resolve(result);
-        },
-        (err) => {
-          let reason = "unavailable";
-          if (err) {
-            if (err.code === 1) reason = "permission denied";
-            else if (err.code === 2) reason = "position unavailable";
-            else if (err.code === 3) reason = "timed out";
-            else if (err.message) reason = err.message;
-          }
-          setCameraStatus(`Location unavailable: ${reason}`);
-          resolve({ ok: false, error: reason });
-        },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-      );
+    const raw = new Promise((resolve) => {
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            resolve({
+              ok: true,
+              lat: pos.coords.latitude,
+              lon: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            });
+          },
+          (err) => {
+            let reason = "unavailable";
+            if (err) {
+              if (err.code === 1) reason = "permission denied";
+              else if (err.code === 2) reason = "position unavailable";
+              else if (err.code === 3) reason = "timed out";
+              else if (err.message) reason = err.message;
+            }
+            resolve({ ok: false, error: reason });
+          },
+          { enableHighAccuracy: true, timeout: GEO_WAIT_MS, maximumAge: 0 }
+        );
+      } catch (err) {
+        resolve({ ok: false, error: (err && err.message) || "unavailable" });
+      }
+    });
+    // Hard cap: iOS can ignore the native timeout when the page is backgrounded
+    // by the camera, or never invoke the callback if the prompt is dismissed.
+    locPromise = settleWithin(raw, GEO_WAIT_MS, fallback).then((result) => {
+      showLocationResult(result);
+      return result;
     });
     return locPromise;
+  }
+
+  function cameraFormFields(loc) {
+    const fields = { source: "camera", captured_at: isoWithOffset(new Date()) };
+    if (loc && loc.ok) {
+      fields.device_lat = String(loc.lat);
+      fields.device_lon = String(loc.lon);
+      if (loc.accuracy != null && !Number.isNaN(Number(loc.accuracy))) {
+        fields.device_accuracy = String(loc.accuracy);
+      }
+    }
+    return fields;
+  }
+
+  async function handleCameraFiles(fileList) {
+    if (!fileList || !fileList.length || cameraBusy) return;
+    const files = Array.from(fileList);
+    cameraBusy = true;
+    setCameraStatus("Uploading...");
+    setStatus(`Uploading ${files[0].name || "photo"}...`);
+    try {
+      const loc = await settleWithin(
+        locPromise || Promise.resolve({ ok: false, error: "unavailable" }),
+        GEO_WAIT_MS,
+        { ok: false, error: "timed out" }
+      );
+      if (loc && loc.ok) {
+        const meters = Math.round(loc.accuracy);
+        if (Number.isFinite(meters)) setCameraStatus(`Location +/- ${meters} m · Uploading...`);
+      } else {
+        setCameraStatus(`Location unavailable: ${(loc && loc.error) || "unavailable"} · Uploading...`);
+      }
+      await uploadFiles(files, cameraFormFields(loc));
+      const last = (document.getElementById("status") || {}).textContent || "";
+      if (last) setCameraStatus(last);
+    } catch (err) {
+      const reason = (err && err.message) || String(err) || "upload failed";
+      setStatus("failed: " + reason, "err");
+      setCameraStatus("failed: " + reason);
+    } finally {
+      cameraBusy = false;
+      try {
+        cameraInput.value = "";
+      } catch (e) {
+        /* ignore */
+      }
+    }
   }
 
   function showLocationTip(show) {
@@ -532,24 +635,19 @@
 
   if (cameraBtn && cameraInput) {
     cameraBtn.addEventListener("click", () => {
+      // Start geolocation inside the user gesture, then open the camera
+      // synchronously — iOS will block input.click() if we await first.
       requestLocation();
       cameraInput.value = "";
       cameraInput.click();
     });
-    cameraInput.addEventListener("change", async () => {
-      const files = cameraInput.files;
-      if (!files || !files.length) return;
-      const loc = locPromise ? await locPromise : { ok: false };
-      const fields = { source: "camera", captured_at: isoWithOffset(new Date()) };
-      if (loc && loc.ok) {
-        fields.device_lat = String(loc.lat);
-        fields.device_lon = String(loc.lon);
-        if (loc.accuracy != null && !Number.isNaN(Number(loc.accuracy))) {
-          fields.device_accuracy = String(loc.accuracy);
-        }
+    const onCameraChosen = () => handleCameraFiles(cameraInput.files);
+    cameraInput.addEventListener("change", onCameraChosen);
+    cameraInput.addEventListener("input", onCameraChosen);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && cameraInput.files && cameraInput.files.length) {
+        handleCameraFiles(cameraInput.files);
       }
-      await uploadFiles(files, fields);
-      cameraInput.value = "";
     });
   }
 
