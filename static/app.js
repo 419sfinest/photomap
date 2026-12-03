@@ -17,6 +17,7 @@
   const cameraStatus = document.getElementById("camera-status");
 
   const map = L.map("map", { scrollWheelZoom: true }).setView([39.8, -98.5], 4);
+  window.__photomapMap = map;
   const BASEMAP_KEY = "photomap.basemap";
   const osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
@@ -567,5 +568,11 @@
   });
 
   loadPhotos().catch((err) => setStatus("Could not load photos: " + err, "err"));
-  window.addEventListener("resize", () => map.invalidateSize());
+  const refreshMapSize = () => map.invalidateSize();
+  window.addEventListener("resize", refreshMapSize);
+  window.addEventListener("orientationchange", () => setTimeout(refreshMapSize, 250));
+  if (window.visualViewport) {
+    visualViewport.addEventListener("resize", refreshMapSize);
+  }
+  setTimeout(refreshMapSize, 50);
 })();

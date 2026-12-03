@@ -63,6 +63,24 @@ GPS_IFD_TAG = getattr(IFD_EXIF, "GPSInfo", 0x8825) if IFD_EXIF else 0x8825
 
 CTRL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
+
+def _asset_version() -> str:
+    """Query-string cache buster for /static assets (?v=...)."""
+    for key in ("RENDER_GIT_COMMIT", "SOURCE_VERSION", "PHOTOMAP_ASSET_VERSION"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return val[:12]
+    stamps = []
+    for rel in ("static/app.js", "static/style.css", "templates/index.html"):
+        path = APP_DIR / rel
+        if path.exists():
+            stamps.append(str(int(path.stat().st_mtime)))
+    return "-".join(stamps) or "dev"
+
+
+ASSET_VERSION = _asset_version()
+
+
 DEJAVU_REG = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 DEJAVU_BOLD = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 NOTO_REG = Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
@@ -1090,12 +1108,23 @@ def index():
     _session_id()
     return render_template(
         "index.html",
-        heic_supported=HEIC_SUPPORTED,
         brand_name=BRAND_NAME,
+        heic_supported=HEIC_SUPPORTED,
+        asset_version=ASSET_VERSION,
     )
 
 
+@app.after_request
+def _no_cache_html(resp):
+    """Keep phones from serving a stale shell after a new deploy."""
+    ctype = resp.content_type or ""
+    if ctype.startswith("text/html"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.route("/health")
+
 def health():
     return jsonify({"ok": True, "heic_supported": HEIC_SUPPORTED})
 
