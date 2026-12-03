@@ -1,0 +1,313 @@
+(() => {
+  const fileInput = document.getElementById("file-input");
+  const dropzone = document.querySelector(".dropzone");
+  const statusEl = document.getElementById("status");
+  const uploadLog = document.getElementById("upload-log");
+  const iphoneTip = document.getElementById("iphone-tip");
+  const progressWrap = document.getElementById("progress-wrap");
+  const progressBar = document.getElementById("progress-bar");
+  const progressLabel = document.getElementById("progress-label");
+  const gpsList = document.getElementById("gps-list");
+  const noGpsList = document.getElementById("nogps-list");
+  const gpsEmpty = document.getElementById("gps-empty");
+  const noGpsEmpty = document.getElementById("nogps-empty");
+  const hint = document.getElementById("map-hint");
+
+  const map = L.map("map", { scrollWheelZoom: true }).setView([39.8, -98.5], 4);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(map);
+
+  const markers = L.layerGroup().addTo(map);
+  const markerById = new Map();
+
+  function setStatus(message, kind) {
+    statusEl.textContent = message || "";
+    statusEl.className = "status" + (kind ? " " + kind : "");
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatTimestamp(ts) {
+    if (!ts) return "No timestamp";
+    const m = String(ts).match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return ts;
+    return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}${m[6] ? ":" + m[6] : ""}`;
+  }
+
+  function thumbUrl(id) {
+    return `/api/photos/${id}/image?size=thumb`;
+  }
+
+  function showLocationTip(show) {
+    iphoneTip.hidden = !show;
+  }
+
+  function renderLists(photos) {
+    const withGps = photos.filter((p) => p.has_gps);
+    const noGps = photos.filter((p) => !p.has_gps);
+    document.getElementById("count-total").textContent = photos.length;
+    document.getElementById("count-gps").textContent = withGps.length;
+    document.getElementById("count-nogps").textContent = noGps.length;
+    showLocationTip(noGps.length > 0);
+
+    gpsList.innerHTML = withGps
+      .map(
+        (p) => `
+      <li>
+        <button type="button" class="row" data-id="${p.id}">
+          <img src="${thumbUrl(p.id)}" alt="">
+          <div class="meta">
+            <strong>${escapeHtml(p.filename)}</strong>
+            <div>${escapeHtml(formatTimestamp(p.timestamp))}</div>
+            <div class="coords">${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}</div>
+          </div>
+        </button>
+      </li>`
+      )
+      .join("");
+    noGpsList.innerHTML = noGps
+      .map(
+        (p) => `
+      <li>
+        <img src="${thumbUrl(p.id)}" alt="">
+        <div class="meta">
+          <strong>${escapeHtml(p.filename)}</strong>
+          <div>${escapeHtml(formatTimestamp(p.timestamp))}</div>
+          <div class="coords">${escapeHtml(p.gps_note ? "no GPS (" + p.gps_note + ")" : "no GPS")}</div>
+        </div>
+      </li>`
+      )
+      .join("");
+    gpsEmpty.hidden = withGps.length > 0;
+    noGpsEmpty.hidden = noGps.length > 0;
+
+    gpsList.querySelectorAll("button.row").forEach((btn) => {
+      btn.addEventListener("click", () => focusPhoto(btn.dataset.id));
+    });
+  }
+
+  function popupHtml(photo) {
+    return `
+      <div class="popup">
+        <img src="${thumbUrl(photo.id)}" alt="${escapeHtml(photo.filename)}">
+        <strong>${escapeHtml(photo.filename)}</strong>
+        <div>${escapeHtml(formatTimestamp(photo.timestamp))}</div>
+        <div class="coords">${photo.lat.toFixed(6)}, ${photo.lon.toFixed(6)}</div>
+      </div>`;
+  }
+
+  function renderMap(photos) {
+    markers.clearLayers();
+    markerById.clear();
+    const withGps = photos.filter((p) => p.has_gps);
+    const bounds = [];
+    withGps.forEach((photo) => {
+      const marker = L.marker([photo.lat, photo.lon]);
+      marker.bindPopup(popupHtml(photo), { maxWidth: 260 });
+      marker.addTo(markers);
+      markerById.set(photo.id, marker);
+      bounds.push([photo.lat, photo.lon]);
+    });
+    if (bounds.length === 1) {
+      map.setView(bounds[0], 17);
+    } else if (bounds.length > 1) {
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 });
+    }
+    hint.classList.toggle("hidden", withGps.length > 0);
+    setTimeout(() => map.invalidateSize(), 50);
+  }
+
+  function focusPhoto(id) {
+    const marker = markerById.get(id);
+    if (!marker) return;
+    const latlng = marker.getLatLng();
+    map.setView(latlng, Math.max(map.getZoom(), 17));
+    marker.openPopup();
+  }
+
+  function logLine(html, kind) {
+    const li = document.createElement("li");
+    if (kind) li.className = kind;
+    li.innerHTML = html;
+    uploadLog.appendChild(li);
+  }
+
+  function parseUploadResponse(xhr) {
+    let data = null;
+    try {
+      data = JSON.parse(xhr.responseText);
+    } catch (err) {
+      data = null;
+    }
+    if (xhr.status === 413) {
+      return { ok: false, error: (data && data.error) || "File too large for this server.", data };
+    }
+    if (xhr.status >= 400) {
+      return { ok: false, error: (data && data.error) || `Upload failed (HTTP ${xhr.status}).`, data };
+    }
+    if (!data) {
+      return { ok: false, error: "Upload failed: unexpected response.", data: null };
+    }
+    return { ok: true, data };
+  }
+
+  function uploadOne(file, index, total) {
+    return new Promise((resolve) => {
+      const form = new FormData();
+      form.append("photos", file, file.name);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/upload");
+      xhr.timeout = 120000;
+      progressBar.style.width = "0%";
+      progressLabel.textContent = `Sending ${index}/${total} · ${file.name}`;
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const pct = Math.round((ev.loaded / ev.total) * 100);
+          progressBar.style.width = pct + "%";
+          if (pct >= 100) {
+            progressLabel.textContent = `Processing ${index}/${total} · ${file.name}…`;
+          }
+        }
+      };
+      xhr.onload = () => resolve(parseUploadResponse(xhr));
+      xhr.ontimeout = () =>
+        resolve({
+          ok: false,
+          error: "Timed out waiting for the server. Check your connection and retry this photo.",
+          data: null,
+        });
+      xhr.onabort = () =>
+        resolve({ ok: false, error: "Upload aborted. Retry when you have a better signal.", data: null });
+      xhr.onerror = () =>
+        resolve({
+          ok: false,
+          error: "Network error. Check coverage (cell signal / Wi-Fi) and retry this photo.",
+          data: null,
+        });
+      xhr.send(form);
+    });
+  }
+
+  async function uploadFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const files = Array.from(fileList);
+    uploadLog.innerHTML = "";
+    progressWrap.hidden = false;
+    progressBar.style.width = "0%";
+    setStatus(`Uploading 0/${files.length}…`);
+
+    let added = 0;
+    let noGpsAdded = 0;
+    let dups = 0;
+    let failed = 0;
+    let lastPhotos = null;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const n = i + 1;
+      setStatus(`Uploading ${n}/${files.length} · ${file.name}…`);
+      const result = await uploadOne(file, n, files.length);
+      if (result.ok && result.data) {
+        lastPhotos = result.data.photos || lastPhotos;
+        if (lastPhotos) {
+          renderLists(lastPhotos);
+          renderMap(lastPhotos);
+        }
+        if (result.data.duplicates_skipped) {
+          dups += result.data.duplicates_skipped;
+          const reason = (result.data.duplicates[0] && result.data.duplicates[0].reason) || "duplicate";
+          logLine(`<strong>${escapeHtml(file.name)}</strong> — skipped (${escapeHtml(reason)})`, "warn");
+        } else if (result.data.errors && result.data.errors.length) {
+          failed += result.data.errors.length;
+          const err = result.data.errors[0];
+          logLine(
+            `<strong>${escapeHtml(err.filename || file.name)}</strong> — failed: ${escapeHtml(err.error || "could not be read")}`,
+            "err"
+          );
+        } else if (result.data.added && result.data.added.length) {
+          added += result.data.added.length;
+          const photo = result.data.added[0];
+          if (photo.has_gps) {
+            logLine(`<strong>${escapeHtml(file.name)}</strong> — added with GPS`, "ok");
+          } else {
+            noGpsAdded += 1;
+            const note = photo.gps_note ? ` (${photo.gps_note})` : "";
+            logLine(`<strong>${escapeHtml(file.name)}</strong> — added, no location${escapeHtml(note)}`, "warn");
+          }
+        } else {
+          logLine(`<strong>${escapeHtml(file.name)}</strong> — no change`, "warn");
+        }
+      } else {
+        failed += 1;
+        logLine(`<strong>${escapeHtml(file.name)}</strong> — failed: ${escapeHtml(result.error)}`, "err");
+      }
+    }
+
+    progressWrap.hidden = true;
+    progressLabel.textContent = "";
+    fileInput.value = "";
+
+    const parts = [`Finished ${files.length} file${files.length === 1 ? "" : "s"}: added ${added}.`];
+    if (dups) parts.push(`Skipped ${dups} duplicate${dups === 1 ? "" : "s"}.`);
+    if (failed) parts.push(`${failed} failed.`);
+    if (noGpsAdded) {
+      parts.push(
+        `${noGpsAdded} ha${noGpsAdded === 1 ? "s" : "ve"} no location — on iPhone: Settings > Privacy > Location Services > Camera, and turn Location on in the photo picker (or share via Files/AirDrop).`
+      );
+    }
+    const kind = failed ? "err" : noGpsAdded || dups ? "warn" : "ok";
+    setStatus(parts.join(" "), kind);
+    showLocationTip(noGpsAdded > 0 || (lastPhotos && lastPhotos.some((p) => !p.has_gps)));
+  }
+
+  async function loadPhotos() {
+    const res = await fetch("/api/photos");
+    const data = await res.json();
+    renderLists(data.photos || []);
+    renderMap(data.photos || []);
+    return data;
+  }
+
+  ["dragenter", "dragover"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      if (evt === "drop" || e.target === dropzone) dropzone.classList.remove("dragover");
+    });
+  });
+  dropzone.addEventListener("drop", (e) => {
+    if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
+  });
+  fileInput.addEventListener("change", () => uploadFiles(fileInput.files));
+
+  document.getElementById("btn-clear").addEventListener("click", async () => {
+    if (!confirm("Clear all photos in this session?")) return;
+    const res = await fetch("/api/clear", { method: "POST" });
+    if (!res.ok) {
+      setStatus("Could not clear session.", "err");
+      return;
+    }
+    uploadLog.innerHTML = "";
+    showLocationTip(false);
+    await loadPhotos();
+    map.setView([39.8, -98.5], 4);
+    setStatus("Session cleared.", "ok");
+  });
+
+  loadPhotos().catch((err) => setStatus("Could not load photos: " + err, "err"));
+  window.addEventListener("resize", () => map.invalidateSize());
+})();

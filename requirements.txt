@@ -1,0 +1,6 @@
+flask>=3.0
+pillow>=10.0
+fpdf2>=2.7
+gunicorn>=22.0
+piexif>=1.1
+pillow-heif>=0.18

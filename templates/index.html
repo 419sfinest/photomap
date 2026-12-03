@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Field Photo Map — Lure Legends LLC</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-mark" aria-hidden="true"></div>
+      <div>
+        <p class="kicker">Lure Legends LLC</p>
+        <h1>Field Photo Map</h1>
+      </div>
+    </div>
+    <p class="subtitle">QC photo mapping prototype for Dan — drop in site photos, plot GPS pins, export KMZ + PDF.</p>
+    <div class="actions">
+      <a class="btn btn-secondary" id="btn-kmz" href="/api/export/kmz">Export KMZ</a>
+      <a class="btn btn-secondary" id="btn-pdf" href="/api/export/pdf">Export PDF</a>
+      <button type="button" class="btn btn-danger" id="btn-clear">Clear session</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="map-pane">
+      <div id="map" role="application" aria-label="Field photo map"></div>
+      <p class="map-hint" id="map-hint">Upload geotagged photos to plot pins. Photos without location are listed under No GPS, not on the map.</p>
+    </section>
+
+    <aside class="sidebar">
+      <form id="upload-form" class="dropzone" action="/api/upload" method="post" enctype="multipart/form-data">
+        <input id="file-input" type="file" name="photos" accept="image/*" multiple>
+        <label for="file-input" class="dropzone-label">
+          <strong>Drop photos here</strong>
+          <span>or tap to choose from this phone / computer</span>
+          <span class="fine">JPEG{% if heic_supported %}, HEIC{% endif %}, PNG, WebP. GPS is read from EXIF. One photo is uploaded at a time.</span>
+        </label>
+        <div class="progress-wrap" id="progress-wrap" hidden>
+          <div class="progress-bar" id="progress-bar"></div>
+          <p class="progress-label" id="progress-label"></p>
+        </div>
+      </form>
+
+      <p class="status" id="status" aria-live="polite"></p>
+      <ul class="upload-log" id="upload-log" aria-live="polite"></ul>
+      <p class="tip" id="iphone-tip" hidden>
+        Some photos have no location and will not appear on the map. On iPhone: Settings &gt; Privacy &gt; Location Services &gt; Camera (set to While Using), and in the photo picker turn Location on — or share via Files/AirDrop so the original EXIF is kept.
+      </p>
+
+      <div class="counts" id="counts">
+        <div><span id="count-total">0</span> photos</div>
+        <div><span id="count-gps">0</span> with GPS</div>
+        <div><span id="count-nogps">0</span> no GPS</div>
+      </div>
+
+      <section class="list-block">
+        <h2>On the map</h2>
+        <ul id="gps-list" class="photo-list"></ul>
+        <p class="empty" id="gps-empty">No geotagged photos yet.</p>
+      </section>
+
+      <section class="list-block warn">
+        <h2>No GPS</h2>
+        <ul id="nogps-list" class="photo-list"></ul>
+        <p class="empty" id="nogps-empty">Every photo so far has coordinates.</p>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    Throwaway prototype — not production. Temporary storage only; clearing the session or restarting the host deletes photos.
+    {% if not heic_supported %}HEIC support is not enabled on this server; convert iPhone photos to JPEG first.{% endif %}
+  </footer>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
