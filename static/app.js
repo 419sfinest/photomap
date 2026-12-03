@@ -14,10 +14,76 @@
   const hint = document.getElementById("map-hint");
 
   const map = L.map("map", { scrollWheelZoom: true }).setView([39.8, -98.5], 4);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  const BASEMAP_KEY = "photomap.basemap";
+  const osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  }).addTo(map);
+  });
+  const satelliteLayer = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    {
+      maxZoom: 19,
+      maxNativeZoom: 19,
+      attribution: "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+    }
+  );
+
+  function readBasemapPref() {
+    try {
+      return localStorage.getItem(BASEMAP_KEY) === "satellite" ? "satellite" : "map";
+    } catch (err) {
+      return "map";
+    }
+  }
+
+  function writeBasemapPref(value) {
+    try {
+      localStorage.setItem(BASEMAP_KEY, value);
+    } catch (err) {
+      /* private mode / blocked storage */
+    }
+  }
+
+  const initialBasemap = readBasemapPref();
+  (initialBasemap === "satellite" ? satelliteLayer : osmLayer).addTo(map);
+
+  const LayerToggle = L.Control.extend({
+    options: { position: "topright" },
+    onAdd(mapRef) {
+      const wrap = L.DomUtil.create("div", "leaflet-control layer-toggle");
+      const btn = L.DomUtil.create("button", "layer-toggle-btn", wrap);
+      btn.type = "button";
+
+      const isSatellite = () => mapRef.hasLayer(satelliteLayer);
+
+      const syncLabel = () => {
+        const sat = isSatellite();
+        btn.textContent = sat ? "Map" : "Satellite";
+        btn.title = sat ? "Switch to street map" : "Switch to satellite imagery";
+        btn.setAttribute("aria-label", btn.title);
+        btn.setAttribute("aria-pressed", sat ? "true" : "false");
+      };
+
+      L.DomEvent.disableClickPropagation(wrap);
+      L.DomEvent.disableScrollPropagation(wrap);
+      L.DomEvent.on(btn, "click", (ev) => {
+        L.DomEvent.preventDefault(ev);
+        if (isSatellite()) {
+          mapRef.removeLayer(satelliteLayer);
+          mapRef.addLayer(osmLayer);
+          writeBasemapPref("map");
+        } else {
+          mapRef.removeLayer(osmLayer);
+          mapRef.addLayer(satelliteLayer);
+          writeBasemapPref("satellite");
+        }
+        syncLabel();
+      });
+      syncLabel();
+      return wrap;
+    },
+  });
+  new LayerToggle().addTo(map);
 
   const markers = L.layerGroup().addTo(map);
   const markerById = new Map();
