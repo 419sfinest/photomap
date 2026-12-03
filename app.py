@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import threading
@@ -214,6 +215,101 @@ def format_timestamp_minutes(ts: str | None) -> str | None:
     return match.group(1) if match else formatted
 
 
+def parse_device_coords(lat_raw, lon_raw) -> tuple[float | None, float | None]:
+    """Return validated (lat, lon) or (None, None) if missing/out of range."""
+    try:
+        lat = float(str(lat_raw).strip())
+        lon = float(str(lon_raw).strip())
+    except (TypeError, ValueError, AttributeError):
+        return None, None
+    if not math.isfinite(lat) or not math.isfinite(lon):
+        return None, None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None, None
+    if lat == 0 and lon == 0:
+        return None, None
+    return round(lat, 7), round(lon, 7)
+
+
+def parse_device_accuracy(raw) -> float | None:
+    try:
+        acc = float(str(raw).strip())
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if not math.isfinite(acc) or acc < 0:
+        return None
+    return acc
+
+
+def parse_captured_at(raw) -> str | None:
+    """Convert client ISO-8601 (with offset) to EXIF DateTimeOriginal text."""
+    if raw is None:
+        return None
+    text = sanitize_text(str(raw)).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt.strftime("%Y:%m:%d %H:%M:%S")
+
+
+def apply_camera_fix(meta: dict, extras: dict | None) -> dict:
+    """Prefer image EXIF GPS; otherwise apply validated device coordinates."""
+    extras = extras or {}
+    is_camera = extras.get("source") == "camera"
+    if meta.get("has_gps"):
+        meta["location_source"] = "exif"
+        meta["device_accuracy"] = None
+    elif is_camera:
+        lat, lon = parse_device_coords(extras.get("device_lat"), extras.get("device_lon"))
+        if lat is not None and lon is not None:
+            meta["lat"] = lat
+            meta["lon"] = lon
+            meta["has_gps"] = True
+            meta["gps_note"] = None
+            meta["location_source"] = "device"
+            meta["device_accuracy"] = parse_device_accuracy(extras.get("device_accuracy"))
+        else:
+            meta["location_source"] = None
+            meta["device_accuracy"] = None
+    else:
+        meta["location_source"] = None
+        meta["device_accuracy"] = None
+    if is_camera and not meta.get("timestamp"):
+        captured = parse_captured_at(extras.get("captured_at"))
+        if captured:
+            meta["timestamp"] = captured
+    return meta
+
+
+def format_accuracy_m(acc) -> str | None:
+    if acc is None:
+        return None
+    try:
+        acc = float(acc)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(acc) or acc < 0:
+        return None
+    if acc >= 10 or abs(acc - round(acc)) < 0.05:
+        return str(int(round(acc)))
+    return f"{acc:.1f}"
+
+
+def format_device_gps_label(photo: dict) -> str | None:
+    if photo.get("location_source") != "device":
+        return None
+    meters = format_accuracy_m(photo.get("device_accuracy"))
+    if meters is None:
+        return "GPS from device"
+    return f"GPS from device +/- {meters} m"
+
+
 def normalize_notes(value) -> str:
     if value is None:
         return ""
@@ -418,6 +514,9 @@ def build_jpeg_exif(meta: dict) -> bytes | None:
         gps_ifd[piexif.GPSIFD.GPSLongitudeRef] = "E" if lon >= 0 else "W"
         gps_ifd[piexif.GPSIFD.GPSLongitude] = _decimal_to_dms_rational(lon)
         gps_ifd[piexif.GPSIFD.GPSVersionID] = (2, 3, 0, 0)
+        acc = parse_device_accuracy(meta.get("device_accuracy"))
+        if meta.get("location_source") == "device" and acc is not None:
+            gps_ifd[piexif.GPSIFD.GPSHPositioningError] = (int(round(acc * 100)), 100)
     try:
         return piexif.dump({"0th": zeroth, "Exif": exif_ifd, "GPS": gps_ifd})
     except Exception:
@@ -547,7 +646,7 @@ def apply_watermark(img: Image.Image, meta: dict) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 
-def process_image(data: bytes, original_name: str) -> tuple[dict, bytes, bytes]:
+def process_image(data: bytes, original_name: str, extras: dict | None = None) -> tuple[dict, bytes, bytes]:
     """Decode, extract EXIF, resize, watermark, return (meta, jpeg_bytes, thumb_bytes)."""
     with PROCESS_SLOTS:
         img = Image.open(io.BytesIO(data))
@@ -558,6 +657,7 @@ def process_image(data: bytes, original_name: str) -> tuple[dict, bytes, bytes]:
             )
         # Read EXIF before draft/load so GPS and orientation tags are still intact.
         meta = extract_exif(img)
+        apply_camera_fix(meta, extras)
         if img.format == "JPEG":
             try:
                 img.draft("RGB", (MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
@@ -588,7 +688,7 @@ def process_image(data: bytes, original_name: str) -> tuple[dict, bytes, bytes]:
         return meta, full_buf.getvalue(), thumb_buf.getvalue()
 
 
-def ingest_file(file_storage) -> dict:
+def ingest_file(file_storage, extras: dict | None = None) -> dict:
     """Add one uploaded file to the current session. Returns a result dict."""
     original_name = file_storage.filename or "photo.jpg"
     ext = Path(original_name).suffix.lower()
@@ -626,7 +726,7 @@ def ingest_file(file_storage) -> dict:
         }
 
     try:
-        meta, jpeg_bytes, thumb_bytes = process_image(data, original_name)
+        meta, jpeg_bytes, thumb_bytes = process_image(data, original_name, extras=extras)
     except Image.DecompressionBombError:
         return {
             "status": "error",
@@ -681,6 +781,8 @@ def ingest_file(file_storage) -> dict:
             "lon": meta.get("lon"),
             "has_gps": bool(meta.get("has_gps")),
             "gps_note": meta.get("gps_note"),
+            "location_source": meta.get("location_source"),
+            "device_accuracy": meta.get("device_accuracy"),
             "notes": "",
             "sha256": digest,
             "uploaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -730,6 +832,7 @@ def build_kmz_bytes(photos: list[dict]) -> bytes:
             f"<![CDATA["
             f"<div><strong>{name}</strong><br/>{ts}<br/>"
             f"{photo['lat']:.6f}, {photo['lon']:.6f}"
+            f"{(' — ' + xml_text(format_device_gps_label(photo))) if format_device_gps_label(photo) else ''}"
             f"{notes_html}<br/>"
             f'<img src="files/{archive_name}" width="400" alt="{name}"/></div>'
             f"]]>"
@@ -918,7 +1021,8 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
             for paragraph in user_notes.split("\n"):
                 safe = _pdf_safe(paragraph, family, pdf)
                 notes_lines.extend(_pdf_wrap_ellipsis(pdf, safe, text_w, max_lines=None) or [""])
-        block_h = max(42, 8 + 5 * len(name_lines) + 10 + 4.5 * len(notes_lines) + 4)
+        device_line = format_device_gps_label(photo)
+        block_h = max(42, 8 + 5 * len(name_lines) + 10 + (5 if device_line else 0) + 4.5 * len(notes_lines) + 4)
         if pdf.get_y() + block_h > pdf.h - 18:
             pdf.add_page()
         y0 = pdf.get_y()
@@ -956,6 +1060,9 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
         pdf.set_x(x_text)
         if photo.get("has_gps"):
             pdf.cell(text_w, 5, f"Coordinates: {photo['lat']:.6f}, {photo['lon']:.6f}", new_x="LMARGIN", new_y="NEXT")
+            if device_line:
+                pdf.set_x(x_text)
+                pdf.cell(text_w, 5, _pdf_safe(device_line, family, pdf), new_x="LMARGIN", new_y="NEXT")
         else:
             pdf.set_text_color(176, 70, 0)
             note = photo.get("gps_note") or "no GPS"
@@ -1021,9 +1128,19 @@ def api_upload():
     if not files:
         return jsonify({"error": "No files uploaded. Use form field 'photos'."}), 400
 
+    extras = None
+    if (request.form.get("source") or "").strip().lower() == "camera":
+        extras = {
+            "source": "camera",
+            "device_lat": request.form.get("device_lat"),
+            "device_lon": request.form.get("device_lon"),
+            "device_accuracy": request.form.get("device_accuracy"),
+            "captured_at": request.form.get("captured_at"),
+        }
+
     added, duplicates, errors = [], [], []
     for fs in files:
-        result = ingest_file(fs)
+        result = ingest_file(fs, extras=extras)
         status = result.get("status")
         if status == "ok":
             added.append(result["photo"])

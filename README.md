@@ -54,7 +54,7 @@ python scripts/generate_test_photos.py --out /tmp/photomap-testdata
 |--------|------|---------|
 | GET | `/` | Upload + map page |
 | GET | `/health` | Liveness + whether HEIC is enabled |
-| POST | `/api/upload` | Multipart field `photos` (multiple files) |
+| POST | `/api/upload` | Multipart field `photos` (multiple files). Camera captures also send `source=camera`, `device_lat`, `device_lon`, `device_accuracy`, and `captured_at` (ISO-8601 with offset). EXIF GPS wins when present; otherwise validated device coordinates are written into the stored JPEG. |
 | GET | `/api/photos` | Session photo JSON |
 | GET | `/api/photos/<id>/image` | JPEG (`?size=thumb` for thumbnail) |
 | GET | `/api/export/kmz` | Download KMZ |

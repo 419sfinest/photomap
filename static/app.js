@@ -12,6 +12,9 @@
   const gpsEmpty = document.getElementById("gps-empty");
   const noGpsEmpty = document.getElementById("nogps-empty");
   const hint = document.getElementById("map-hint");
+  const cameraBtn = document.getElementById("camera-btn");
+  const cameraInput = document.getElementById("camera-input");
+  const cameraStatus = document.getElementById("camera-status");
 
   const map = L.map("map", { scrollWheelZoom: true }).setView([39.8, -98.5], 4);
   const BASEMAP_KEY = "photomap.basemap";
@@ -116,6 +119,81 @@
     return `/api/photos/${id}/image?size=thumb`;
   }
 
+  function isoWithOffset(date) {
+    const d = date || new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const offsetMin = -d.getTimezoneOffset();
+    const sign = offsetMin >= 0 ? "+" : "-";
+    const abs = Math.abs(offsetMin);
+    return (
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+      `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+      `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+    );
+  }
+
+  function deviceGpsLabel(photo) {
+    if (!photo || photo.location_source !== "device") return "";
+    const acc = photo.device_accuracy;
+    if (acc == null || acc === "" || Number.isNaN(Number(acc)) || Number(acc) < 0) {
+      return "GPS from device";
+    }
+    const n = Number(acc);
+    const meters = n >= 10 || Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
+    return `GPS from device +/- ${meters} m`;
+  }
+
+  function setCameraStatus(message) {
+    if (!cameraStatus) return;
+    cameraStatus.textContent = message || "";
+  }
+
+  let locPromise = null;
+
+  function requestLocation() {
+    setCameraStatus("Getting location...");
+    if (!navigator.geolocation) {
+      const result = { ok: false, error: "geolocation not supported" };
+      setCameraStatus("Location unavailable: geolocation not supported");
+      locPromise = Promise.resolve(result);
+      return locPromise;
+    }
+    if (!window.isSecureContext && !/^(localhost|127\.0\.0\.1)$/i.test(location.hostname)) {
+      const result = { ok: false, error: "needs HTTPS" };
+      setCameraStatus("Location unavailable: needs HTTPS");
+      locPromise = Promise.resolve(result);
+      return locPromise;
+    }
+    locPromise = new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const result = {
+            ok: true,
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          };
+          const meters = Math.round(pos.coords.accuracy);
+          setCameraStatus(`Location +/- ${meters} m`);
+          resolve(result);
+        },
+        (err) => {
+          let reason = "unavailable";
+          if (err) {
+            if (err.code === 1) reason = "permission denied";
+            else if (err.code === 2) reason = "position unavailable";
+            else if (err.code === 3) reason = "timed out";
+            else if (err.message) reason = err.message;
+          }
+          setCameraStatus(`Location unavailable: ${reason}`);
+          resolve({ ok: false, error: reason });
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      );
+    });
+    return locPromise;
+  }
+
   function showLocationTip(show) {
     iphoneTip.hidden = !show;
   }
@@ -208,6 +286,7 @@
             <strong>${escapeHtml(p.filename)}</strong>
             <div>${escapeHtml(formatTimestamp(p.timestamp))}</div>
             <div class="coords">${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}</div>
+            ${deviceGpsLabel(p) ? `<div class="coords">${escapeHtml(deviceGpsLabel(p))}</div>` : ""}
           </div>
         </button>
         ${notesEditorHtml(p)}
@@ -248,6 +327,7 @@
         <strong>${escapeHtml(current.filename)}</strong>
         <div>${escapeHtml(formatTimestamp(current.timestamp))}</div>
         <div class="coords">${current.lat.toFixed(6)}, ${current.lon.toFixed(6)}</div>
+        ${deviceGpsLabel(current) ? `<div class="coords">${escapeHtml(deviceGpsLabel(current))}</div>` : ""}
         ${notesEditorHtml(current)}
       </div>`;
   }
@@ -309,10 +389,16 @@
     return { ok: true, data };
   }
 
-  function uploadOne(file, index, total) {
+  function uploadOne(file, index, total, extraFields) {
     return new Promise((resolve) => {
       const form = new FormData();
       form.append("photos", file, file.name);
+      if (extraFields) {
+        Object.keys(extraFields).forEach((key) => {
+          const value = extraFields[key];
+          if (value != null && value !== "") form.append(key, String(value));
+        });
+      }
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/upload");
       xhr.timeout = 120000;
@@ -346,7 +432,7 @@
     });
   }
 
-  async function uploadFiles(fileList) {
+  async function uploadFiles(fileList, extraFields) {
     if (!fileList || !fileList.length) return;
     const files = Array.from(fileList);
     uploadLog.innerHTML = "";
@@ -364,7 +450,7 @@
       const file = files[i];
       const n = i + 1;
       setStatus(`Uploading ${n}/${files.length} · ${file.name}…`);
-      const result = await uploadOne(file, n, files.length);
+      const result = await uploadOne(file, n, files.length, extraFields);
       if (result.ok && result.data) {
         lastPhotos = result.data.photos || lastPhotos;
         if (lastPhotos) {
@@ -442,6 +528,29 @@
     if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
   });
   fileInput.addEventListener("change", () => uploadFiles(fileInput.files));
+
+  if (cameraBtn && cameraInput) {
+    cameraBtn.addEventListener("click", () => {
+      requestLocation();
+      cameraInput.value = "";
+      cameraInput.click();
+    });
+    cameraInput.addEventListener("change", async () => {
+      const files = cameraInput.files;
+      if (!files || !files.length) return;
+      const loc = locPromise ? await locPromise : { ok: false };
+      const fields = { source: "camera", captured_at: isoWithOffset(new Date()) };
+      if (loc && loc.ok) {
+        fields.device_lat = String(loc.lat);
+        fields.device_lon = String(loc.lon);
+        if (loc.accuracy != null && !Number.isNaN(Number(loc.accuracy))) {
+          fields.device_accuracy = String(loc.accuracy);
+        }
+      }
+      await uploadFiles(files, fields);
+      cameraInput.value = "";
+    });
+  }
 
   document.getElementById("btn-clear").addEventListener("click", async () => {
     if (!confirm("Clear all photos in this session?")) return;

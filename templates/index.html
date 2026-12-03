@@ -44,6 +44,12 @@
         </div>
       </form>
 
+      <div class="camera-row">
+        <input id="camera-input" class="camera-input" type="file" accept="image/*" capture="environment">
+        <button type="button" id="camera-btn" class="btn">Take Photo</button>
+        <p class="camera-status" id="camera-status" aria-live="polite"></p>
+      </div>
+
       <p class="status" id="status" aria-live="polite"></p>
       <ul class="upload-log" id="upload-log" aria-live="polite"></ul>
       <p class="tip" id="iphone-tip" hidden>
