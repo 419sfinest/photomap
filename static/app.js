@@ -21,6 +21,9 @@
 
   const markers = L.layerGroup().addTo(map);
   const markerById = new Map();
+  const photosById = new Map();
+  const NOTES_MAX = 1000;
+
 
   function setStatus(message, kind) {
     statusEl.textContent = message || "";
@@ -51,7 +54,77 @@
     iphoneTip.hidden = !show;
   }
 
+  function notesEditorHtml(photo) {
+    return `
+      <div class="notes-block">
+        <label class="notes-label" for="notes-${photo.id}">Notes</label>
+        <textarea class="notes-input" id="notes-${photo.id}" data-id="${photo.id}" rows="3" maxlength="${NOTES_MAX}" placeholder="Station, pipe spec, observations…">${escapeHtml(photo.notes || "")}</textarea>
+        <div class="notes-actions">
+          <button type="button" class="btn-save-note" data-id="${photo.id}">Save</button>
+          <span class="notes-status" data-id="${photo.id}" hidden>Saved</span>
+        </div>
+      </div>`;
+  }
+
+  async function saveNotes(id, textarea, statusEl) {
+    const text = (textarea.value || "").slice(0, NOTES_MAX);
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.textContent = "Saving…";
+    }
+    try {
+      const res = await fetch(`/api/photos/${id}/notes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notes: text }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = data.error || "Save failed";
+        return;
+      }
+      textarea.value = data.notes || "";
+      const cached = photosById.get(id);
+      if (cached) cached.notes = data.notes || "";
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = "Saved";
+        setTimeout(() => {
+          if (statusEl.textContent === "Saved") statusEl.hidden = true;
+        }, 2000);
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Save failed";
+    }
+  }
+
+  function bindNoteEditors(root) {
+    if (!root) return;
+    root.querySelectorAll("textarea.notes-input").forEach((ta) => {
+      if (ta.dataset.bound) return;
+      ta.dataset.bound = "1";
+      const id = ta.dataset.id;
+      const block = ta.closest(".notes-block") || ta.parentElement;
+      const status = block.querySelector(`.notes-status[data-id="${id}"]`);
+      const saveBtn = block.querySelector(`.btn-save-note[data-id="${id}"]`);
+      block.addEventListener("click", (e) => e.stopPropagation());
+      ta.addEventListener("blur", () => saveNotes(id, ta, status));
+      ta.addEventListener("input", () => {
+        if (status) status.hidden = true;
+      });
+      if (saveBtn) {
+        saveBtn.addEventListener("mousedown", (e) => e.preventDefault());
+        saveBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          saveNotes(id, ta, status);
+        });
+      }
+    });
+  }
+
   function renderLists(photos) {
+    photos.forEach((p) => photosById.set(p.id, p));
     const withGps = photos.filter((p) => p.has_gps);
     const noGps = photos.filter((p) => !p.has_gps);
     document.getElementById("count-total").textContent = photos.length;
@@ -71,6 +144,7 @@
             <div class="coords">${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}</div>
           </div>
         </button>
+        ${notesEditorHtml(p)}
       </li>`
       )
       .join("");
@@ -78,12 +152,15 @@
       .map(
         (p) => `
       <li>
-        <img src="${thumbUrl(p.id)}" alt="">
-        <div class="meta">
-          <strong>${escapeHtml(p.filename)}</strong>
-          <div>${escapeHtml(formatTimestamp(p.timestamp))}</div>
-          <div class="coords">${escapeHtml(p.gps_note ? "no GPS (" + p.gps_note + ")" : "no GPS")}</div>
+        <div class="row">
+          <img src="${thumbUrl(p.id)}" alt="">
+          <div class="meta">
+            <strong>${escapeHtml(p.filename)}</strong>
+            <div>${escapeHtml(formatTimestamp(p.timestamp))}</div>
+            <div class="coords">${escapeHtml(p.gps_note ? "no GPS (" + p.gps_note + ")" : "no GPS")}</div>
+          </div>
         </div>
+        ${notesEditorHtml(p)}
       </li>`
       )
       .join("");
@@ -93,26 +170,32 @@
     gpsList.querySelectorAll("button.row").forEach((btn) => {
       btn.addEventListener("click", () => focusPhoto(btn.dataset.id));
     });
+    bindNoteEditors(gpsList);
+    bindNoteEditors(noGpsList);
   }
 
   function popupHtml(photo) {
+    const current = photosById.get(photo.id) || photo;
     return `
       <div class="popup">
-        <img src="${thumbUrl(photo.id)}" alt="${escapeHtml(photo.filename)}">
-        <strong>${escapeHtml(photo.filename)}</strong>
-        <div>${escapeHtml(formatTimestamp(photo.timestamp))}</div>
-        <div class="coords">${photo.lat.toFixed(6)}, ${photo.lon.toFixed(6)}</div>
+        <img src="${thumbUrl(current.id)}" alt="${escapeHtml(current.filename)}">
+        <strong>${escapeHtml(current.filename)}</strong>
+        <div>${escapeHtml(formatTimestamp(current.timestamp))}</div>
+        <div class="coords">${current.lat.toFixed(6)}, ${current.lon.toFixed(6)}</div>
+        ${notesEditorHtml(current)}
       </div>`;
   }
 
   function renderMap(photos) {
+    photos.forEach((p) => photosById.set(p.id, p));
     markers.clearLayers();
     markerById.clear();
     const withGps = photos.filter((p) => p.has_gps);
     const bounds = [];
     withGps.forEach((photo) => {
       const marker = L.marker([photo.lat, photo.lon]);
-      marker.bindPopup(popupHtml(photo), { maxWidth: 260 });
+      marker.bindPopup(popupHtml(photo), { maxWidth: 280, minWidth: 220 });
+      marker.on("popupopen", (ev) => bindNoteEditors(ev.popup.getElement()));
       marker.addTo(markers);
       markerById.set(photo.id, marker);
       bounds.push([photo.lat, photo.lon]);

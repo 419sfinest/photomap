@@ -225,3 +225,61 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
   .map-pane { min-height: 50vh; height: 50vh; }
   .sidebar { border-left: 0; border-bottom: 1px solid var(--line); }
 }
+
+
+.photo-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+}
+.photo-list button.row,
+.photo-list .row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+.notes-block { margin: 0; }
+.notes-label {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.notes-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 3.2em;
+  resize: vertical;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 6px;
+  color: var(--ink);
+  background: #fff;
+}
+.notes-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.btn-save-note {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.btn-save-note:hover { background: #ece7dc; }
+.notes-status { font-size: 11px; color: var(--ok); font-weight: 600; }
+.leaflet-popup-content .notes-block { margin-top: 8px; }
+.leaflet-popup-content .notes-input { min-height: 3em; }

@@ -23,7 +23,7 @@ from flask import (
     send_file,
     session,
 )
-from PIL import Image, ImageOps, ExifTags, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ExifTags, UnidentifiedImageError
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
@@ -41,6 +41,11 @@ DATA_DIR = Path(os.environ.get("PHOTOMAP_DATA_DIR", "/tmp/photomap")).resolve()
 BRAND_NAME = os.environ.get("BRAND_NAME", "WireWorx").strip() or "WireWorx"
 PDF_HEADER = os.environ.get("PDF_HEADER", "").strip()
 PDF_TITLE = "Field Photo QC Report"
+APP_DIR = Path(__file__).resolve().parent
+BUNDLED_FONT = APP_DIR / "fonts" / "DejaVuSans.ttf"
+NOTES_MAX_LEN = 1000
+WATERMARK_FONT_RATIO = 0.028
+WATERMARK_FONT_MIN = 14
 MAX_IMAGE_EDGE = 2000
 THUMB_EDGE = 400
 JPEG_QUALITY = 85
@@ -198,6 +203,23 @@ def format_timestamp(ts: str | None) -> str | None:
     if match.group(6) is not None:
         return f"{base}:{match.group(6)}"
     return base
+
+
+def format_timestamp_minutes(ts: str | None) -> str | None:
+    """Watermark / compact date: YYYY-MM-DD HH:MM (no seconds)."""
+    formatted = format_timestamp(ts)
+    if not formatted:
+        return None
+    match = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})", formatted)
+    return match.group(1) if match else formatted
+
+
+def normalize_notes(value) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    text = CTRL_CHARS.sub("", text)
+    return text[:NOTES_MAX_LEN]
 
 
 def xml_text(value: str) -> str:
@@ -454,8 +476,79 @@ def _to_display_rgb(img: Image.Image) -> Image.Image:
     return img
 
 
+def watermark_lines(meta: dict) -> list[str]:
+    """Visible stamp lines (not including user notes)."""
+    if meta.get("has_gps"):
+        lines = [f"{meta['lat']:.6f}, {meta['lon']:.6f}"]
+    else:
+        lines = ["No GPS"]
+    taken = format_timestamp_minutes(meta.get("timestamp"))
+    if taken:
+        lines.append(taken)
+    return lines
+
+
+def _load_watermark_font(size: int):
+    for path in (BUNDLED_FONT, DEJAVU_REG):
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def apply_watermark(img: Image.Image, meta: dict) -> Image.Image:
+    """Bake a small corner caption into the image after orientation/resize."""
+    lines = watermark_lines(meta)
+    if not lines:
+        return img
+    width, height = img.size
+    short = min(width, height)
+    font_size = max(WATERMARK_FONT_MIN, int(round(short * WATERMARK_FONT_RATIO)))
+    font_size = min(font_size, max(12, short // 8))
+    font = _load_watermark_font(font_size)
+
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    widths, heights, offsets = [], [], []
+    for line in lines:
+        left, top, right, bottom = probe.textbbox((0, 0), line, font=font)
+        widths.append(right - left)
+        heights.append(bottom - top)
+        offsets.append((left, top))
+    line_gap = max(2, int(font_size * 0.2))
+    text_w = max(widths)
+    text_h = sum(heights) + line_gap * (len(lines) - 1)
+    pad_x = max(6, int(font_size * 0.45))
+    pad_y = max(5, int(font_size * 0.35))
+    margin = max(8, int(font_size * 0.55))
+    box_w = min(text_w + 2 * pad_x, max(8, width - 2))
+    box_h = text_h + 2 * pad_y
+    x0 = margin if margin + box_w <= width else 2
+    y0 = height - margin - box_h
+    if y0 < 2:
+        y0 = 2
+
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    radius = max(3, font_size // 3)
+    box = [x0, y0, x0 + box_w, y0 + box_h]
+    try:
+        draw.rounded_rectangle(box, radius=radius, fill=(0, 0, 0, 140))
+    except Exception:
+        draw.rectangle(box, fill=(0, 0, 0, 140))
+    y = y0 + pad_y
+    for line, _w, h, (left, top) in zip(lines, widths, heights, offsets):
+        draw.text((x0 + pad_x - left, y - top), line, font=font, fill=(255, 255, 255, 255))
+        y += h + line_gap
+    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+
+
 def process_image(data: bytes, original_name: str) -> tuple[dict, bytes, bytes]:
-    """Decode, extract EXIF, resize, return (meta, jpeg_bytes, thumb_bytes)."""
+    """Decode, extract EXIF, resize, watermark, return (meta, jpeg_bytes, thumb_bytes)."""
     with PROCESS_SLOTS:
         img = Image.open(io.BytesIO(data))
         width, height = img.size
@@ -476,6 +569,9 @@ def process_image(data: bytes, original_name: str) -> tuple[dict, bytes, bytes]:
 
         if max(img.size) > MAX_IMAGE_EDGE:
             img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+
+        # Stamp coordinates/date after geometry is final; EXIF is written back below.
+        img = apply_watermark(img, meta)
 
         exif_bytes = build_jpeg_exif(meta)
         full_buf = io.BytesIO()
@@ -585,6 +681,7 @@ def ingest_file(file_storage) -> dict:
             "lon": meta.get("lon"),
             "has_gps": bool(meta.get("has_gps")),
             "gps_note": meta.get("gps_note"),
+            "notes": "",
             "sha256": digest,
             "uploaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
@@ -625,10 +722,15 @@ def build_kmz_bytes(photos: list[dict]) -> bytes:
         name = xml_text(photo["filename"])
         ts = xml_text(format_timestamp(photo.get("timestamp")) or "Unknown time")
         coords = f"{photo['lon']:.7f},{photo['lat']:.7f},0"
+        notes = (photo.get("notes") or "").strip()
+        notes_html = ""
+        if notes:
+            notes_html = "<br/>Notes:<br/>" + xml_text(notes).replace("\n", "<br/>")
         desc = (
             f"<![CDATA["
             f"<div><strong>{name}</strong><br/>{ts}<br/>"
-            f"{photo['lat']:.6f}, {photo['lon']:.6f}<br/>"
+            f"{photo['lat']:.6f}, {photo['lon']:.6f}"
+            f"{notes_html}<br/>"
             f'<img src="files/{archive_name}" width="400" alt="{name}"/></div>'
             f"]]>"
         )
@@ -665,10 +767,14 @@ def build_kmz_bytes(photos: list[dict]) -> bytes:
             lines = ["Photos without GPS (not plotted):"]
             for photo in no_gps:
                 note = photo.get("gps_note") or "no GPS"
-                lines.append(
+                entry = (
                     f"- {sanitize_text(photo['filename'])}  "
                     f"({format_timestamp(photo.get('timestamp')) or 'no timestamp'}; {note})"
                 )
+                user_notes = (photo.get("notes") or "").strip()
+                if user_notes:
+                    entry += f"  Notes: {sanitize_text(user_notes).replace(chr(10), ' / ')}"
+                lines.append(entry)
             zf.writestr("no_gps.txt", "\n".join(lines) + "\n")
     return buf.getvalue()
 
@@ -709,14 +815,17 @@ def _pdf_safe(text: str, family: str, pdf=None) -> str:
     return text
 
 
-def _pdf_wrap_ellipsis(pdf, text: str, width: float, max_lines: int = 2) -> list[str]:
-    """Wrap text to a character-level line limit and ellipsize the last line."""
+def _pdf_wrap_ellipsis(pdf, text: str, width: float, max_lines: int | None = 2) -> list[str]:
+    """Wrap text to a character-level line limit and ellipsize the last line.
+
+    If max_lines is None, wrap the full string with no ellipsis.
+    """
     if not text:
         return [""]
     lines: list[str] = []
     rest = text
-    while rest and len(lines) < max_lines:
-        last = len(lines) == max_lines - 1
+    while rest and (max_lines is None or len(lines) < max_lines):
+        last = max_lines is not None and len(lines) == max_lines - 1
         lo, hi, fit = 0, len(rest), 0
         while lo <= hi:
             mid = (lo + hi) // 2
@@ -796,37 +905,46 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
         pdf.cell(0, 8, "No photos have been uploaded in this session.", new_x="LMARGIN", new_y="NEXT")
 
     for index, photo in enumerate(photos, start=1):
-        block_h = 42
+        x_text = 64
+        text_w = 134
+        pdf.set_font(family, "B", 11)
+        title = _pdf_safe(f"{index}. {photo['filename']}", family, pdf)
+        name_lines = _pdf_wrap_ellipsis(pdf, title, text_w, max_lines=2)
+        pdf.set_font(family, "", 9)
+        user_notes = normalize_notes(photo.get("notes"))
+        notes_lines: list[str] = []
+        if user_notes.strip():
+            notes_lines = ["Notes:"]
+            for paragraph in user_notes.split("\n"):
+                safe = _pdf_safe(paragraph, family, pdf)
+                notes_lines.extend(_pdf_wrap_ellipsis(pdf, safe, text_w, max_lines=None) or [""])
+        block_h = max(42, 8 + 5 * len(name_lines) + 10 + 4.5 * len(notes_lines) + 4)
         if pdf.get_y() + block_h > pdf.h - 18:
             pdf.add_page()
         y0 = pdf.get_y()
         pdf.set_draw_color(220, 220, 220)
         pdf.set_fill_color(250, 250, 248)
-        pdf.rect(15, y0, 186, 40, "FD")
+        pdf.rect(15, y0, 186, block_h - 2, "FD")
 
         thumb = photo_file(photo["id"], "thumb")
         if thumb.exists():
             try:
                 with Image.open(thumb) as timg:
                     tw, th = timg.size
-                max_w, max_h = 45.0, 34.0
+                max_w, max_h = 45.0, min(34.0, block_h - 8)
                 if tw > 0 and th > 0:
                     scale = min(max_w / tw, max_h / th)
                     w, h = tw * scale, th * scale
                 else:
                     w, h = max_w, max_h
-                pdf.image(str(thumb), x=17, y=y0 + 3 + (max_h - h) / 2, w=w, h=h)
+                pdf.image(str(thumb), x=17, y=y0 + 3, w=w, h=h)
             except Exception:
                 pass
 
-        x_text = 64
-        text_w = 134
-        pdf.set_xy(x_text, y0 + 4)
         pdf.set_font(family, "B", 11)
         pdf.set_text_color(0, 0, 0)
-        title = _pdf_safe(f"{index}. {photo['filename']}", family, pdf)
         name_y = y0 + 4
-        for line in _pdf_wrap_ellipsis(pdf, title, text_w, max_lines=2):
+        for line in name_lines:
             pdf.set_xy(x_text, name_y)
             pdf.cell(text_w, 5, line, new_x="LMARGIN", new_y="NEXT")
             name_y += 5
@@ -843,6 +961,12 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
             note = photo.get("gps_note") or "no GPS"
             pdf.cell(text_w, 5, _pdf_safe(f"Coordinates: no GPS ({note})", family, pdf), new_x="LMARGIN", new_y="NEXT")
             pdf.set_text_color(40, 40, 40)
+        if notes_lines:
+            pdf.set_font(family, "", 9)
+            pdf.set_text_color(40, 40, 40)
+            for line in notes_lines:
+                pdf.set_x(x_text)
+                pdf.cell(text_w, 4.5, line, new_x="LMARGIN", new_y="NEXT")
         pdf.set_xy(15, y0 + block_h)
 
     out = io.BytesIO()
@@ -930,6 +1054,26 @@ def api_image(photo_id):
     if not path.exists():
         return jsonify({"error": "Not found"}), 404
     return send_file(path, mimetype="image/jpeg", max_age=3600)
+
+
+@app.route("/api/photos/<photo_id>/notes", methods=["POST"])
+def api_photo_notes(photo_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", photo_id):
+        return jsonify({"error": "Invalid id"}), 404
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict) and "notes" in payload:
+        raw = payload.get("notes")
+    else:
+        raw = request.form.get("notes", "")
+    notes = normalize_notes(raw)
+    with _sess_lock():
+        manifest = load_manifest()
+        photo = next((item for item in manifest["photos"] if item["id"] == photo_id), None)
+        if not photo:
+            return jsonify({"error": "Not found"}), 404
+        photo["notes"] = notes
+        save_manifest(manifest)
+    return jsonify({"ok": True, "id": photo_id, "notes": notes})
 
 
 @app.route("/api/export/kmz")

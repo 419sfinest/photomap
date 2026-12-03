@@ -6,7 +6,7 @@ This is a demo, not a production product. Storage is a temp directory; there is 
 
 ## Architecture (short)
 
-A single Flask process (`app.py`) serves a one-page UI (`templates/index.html` + `static/`) and a handful of JSON / file endpoints. Each browser gets a session cookie that maps to a folder under `PHOTOMAP_DATA_DIR` (default `/tmp/photomap`). Uploaded images are decoded with Pillow (HEIC via pillow-heif when available), EXIF GPS and `DateTimeOriginal` are extracted, the photo is resized and saved as JPEG plus a thumbnail, and metadata is appended to `manifest.json`. The map is Leaflet loaded from a CDN with OSM tiles — no API key. KMZ is a zip of `doc.kml` plus uniquely named images (to avoid the common KMZ filename-collision bug where every pin shows the same `image.jpg`). PDF is generated with fpdf2.
+A single Flask process (`app.py`) serves a one-page UI (`templates/index.html` + `static/`) and a handful of JSON / file endpoints. Each browser gets a session cookie that maps to a folder under `PHOTOMAP_DATA_DIR` (default `/tmp/photomap`). Uploaded images are decoded with Pillow (HEIC via pillow-heif when available), EXIF GPS and `DateTimeOriginal` are extracted, the photo is resized and saved as JPEG plus a thumbnail, and metadata is appended to `manifest.json`. The map is Leaflet loaded from a CDN with OSM tiles — no API key. After orientation correction and resize, a small coordinate (or “No GPS”) and date watermark is baked into the stored JPEG so map popups, thumbnails, KMZ images, and the PDF all show it; GPS EXIF is written back onto that JPEG. Each photo can also store a short text note (saved on the session, shown in the sidebar and popup, and included in PDF/KMZ — not burned into the image). KMZ is a zip of `doc.kml` plus uniquely named images (to avoid the common KMZ filename-collision bug where every pin shows the same `image.jpg`). PDF is generated with fpdf2.
 
 ```
 phone / laptop  →  POST /api/upload  →  /tmp/photomap/sessions/<id>/
@@ -59,6 +59,7 @@ python scripts/generate_test_photos.py --out /tmp/photomap-testdata
 | GET | `/api/photos/<id>/image` | JPEG (`?size=thumb` for thumbnail) |
 | GET | `/api/export/kmz` | Download KMZ |
 | GET | `/api/export/pdf` | Download PDF report |
+| POST | `/api/photos/<id>/notes` | Save a per-photo note (JSON `{ "notes": "..." }`, max 1000 characters) |
 | POST | `/api/clear` | Wipe this session and start a new one |
 
 Dedupe: a file is skipped if its SHA-256 was already ingested, or if the same filename + EXIF timestamp **and** latitude/longitude are already in the session (so two `IMG_0001.jpg` shots from different sites are both kept). The upload response reports `duplicates_skipped` and a short reason for each skip. The web UI uploads one file per request and shows a per-file status line.
@@ -115,5 +116,6 @@ templates/index.html
 static/style.css
 static/app.js
 scripts/generate_test_photos.py
+fonts/DejaVuSans.ttf   Watermark typeface (bundled)
 Procfile / render.yaml / runtime.txt / .python-version
 ```

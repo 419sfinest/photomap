@@ -1,0 +1,10 @@
+DejaVu Sans is a free font derived from Bitstream Vera and Arev.
+This directory bundles DejaVuSans.ttf so the watermark renderer has a
+predictable TTF on hosts that do not install fonts-dejavu.
+
+License (Bitstream Vera / DejaVu, summarized): you may use, copy, modify,
+and redistribute the fonts, provided the names Bitstream and Vera are not
+used in derivative font names, and the copyright/license notices are
+retained. The fonts are provided "as is" without warranty.
+
+Full text: https://dejavu-fonts.github.io/License.html
