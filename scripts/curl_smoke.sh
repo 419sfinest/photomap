@@ -27,7 +27,7 @@ curl -sS -c "$JAR" -b "$JAR" -o "$OUT/field-photo-qc.kmz" "$BASE/api/export/kmz"
 python3 -c "import zipfile; z=zipfile.ZipFile('$OUT/field-photo-qc.kmz'); n=z.namelist(); assert 'doc.kml' in n; assert sum(1 for x in n if x.startswith('files/'))==3; print('kmz ok', n)"
 
 curl -sS -c "$JAR" -b "$JAR" -o "$OUT/field-photo-qc.pdf" "$BASE/api/export/pdf"
-pdftotext "$OUT/field-photo-qc.pdf" - | grep -q "Lure Legends LLC"
+pdftotext "$OUT/field-photo-qc.pdf" - | grep -q "Field Photo QC Report"
 pdftotext "$OUT/field-photo-qc.pdf" - | grep -q "no GPS"
 echo "pdf ok"
 echo "SMOKE PASSED"

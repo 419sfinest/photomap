@@ -1,4 +1,4 @@
-"""Field Photo Map — throwaway Flask prototype for Lure Legends LLC / Wireworks QC."""
+"""Field Photo Map — throwaway Flask prototype for construction QC photo mapping."""
 
 from __future__ import annotations
 
@@ -38,6 +38,9 @@ except Exception:
     HEIC_SUPPORTED = False
 
 DATA_DIR = Path(os.environ.get("PHOTOMAP_DATA_DIR", "/tmp/photomap")).resolve()
+BRAND_NAME = os.environ.get("BRAND_NAME", "WireWorx").strip() or "WireWorx"
+PDF_HEADER = os.environ.get("PDF_HEADER", "").strip()
+PDF_TITLE = "Field Photo QC Report"
 MAX_IMAGE_EDGE = 2000
 THUMB_EDGE = 400
 JPEG_QUALITY = 85
@@ -644,8 +647,8 @@ def build_kmz_bytes(photos: list[dict]) -> bytes:
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<kml xmlns="http://www.opengis.net/kml/2.2">\n'
         "  <Document>\n"
-        "    <name>Field Photo QC Map</name>\n"
-        "    <description>Lure Legends LLC - Field Photo QC Report</description>\n"
+        f"    <name>{xml_text(BRAND_NAME)}</name>\n"
+        f"    <description>{xml_text(PDF_TITLE)}</description>\n"
         + ("\n".join(kml_placemarks) + "\n" if kml_placemarks else "")
         + "  </Document>\n"
         "</kml>\n"
@@ -752,7 +755,7 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
             self.set_text_color(255, 255, 255)
             self.set_font(family_holder["name"], "B", 12)
             self.set_xy(15, 5)
-            self.cell(0, 8, "Lure Legends LLC", new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 8, _pdf_safe(PDF_HEADER or PDF_TITLE, family_holder["name"], self), new_x="LMARGIN", new_y="NEXT")
             self.set_text_color(0, 0, 0)
             self.ln(6)
 
@@ -763,7 +766,7 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
             self.cell(
                 0,
                 8,
-                f"Field Photo QC Report  |  Page {self.page_no()}/{{nb}}  |  Prototype - not for production",
+                f"{PDF_TITLE}  |  Page {self.page_no()}/{{nb}}  |  Prototype - not for production",
                 align="C",
             )
 
@@ -774,7 +777,7 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
     pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
     pdf.set_font(family, "B", 18)
-    pdf.cell(0, 10, "Field Photo QC Report", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, PDF_TITLE, new_x="LMARGIN", new_y="NEXT")
     pdf.set_font(family, "", 11)
     pdf.set_text_color(60, 60, 60)
     pdf.cell(0, 6, _pdf_safe(f"Generated: {generated}", family, pdf), new_x="LMARGIN", new_y="NEXT")
@@ -854,7 +857,11 @@ def build_pdf_bytes(photos: list[dict]) -> bytes:
 @app.route("/")
 def index():
     _session_id()
-    return render_template("index.html", heic_supported=HEIC_SUPPORTED)
+    return render_template(
+        "index.html",
+        heic_supported=HEIC_SUPPORTED,
+        brand_name=BRAND_NAME,
+    )
 
 
 @app.route("/health")

@@ -1,6 +1,6 @@
 # Field Photo Map (prototype)
 
-Throwaway web app for a Lure Legends LLC construction QC demo (audience: Dan, QC lead). Upload field photos from a phone or laptop, read GPS from EXIF, plot pins on a Leaflet / OpenStreetMap map, skip duplicate uploads, and export a KMZ (Google Earth) plus a simple PDF report.
+Throwaway web app for a construction QC photo-mapping demo. Upload field photos from a phone or laptop, read GPS from EXIF, plot pins on a Leaflet / OpenStreetMap map, skip duplicate uploads, and export a KMZ (Google Earth) plus a simple PDF report.
 
 This is a demo, not a production product. Storage is a temp directory; there is no login, no database, and no persistence guarantee.
 
@@ -86,6 +86,8 @@ Environment variables:
 | `PORT` | 5000 | Bind port |
 | `HOST` | 127.0.0.1 | Bind address for `python app.py` (use `0.0.0.0` for phone testing) |
 | `FLASK_DEBUG` | off | Set `1` only if you need the Werkzeug debugger (do not use on a shared network) |
+| `BRAND_NAME` | WireWorx | App name shown in the page title and header |
+| `PDF_HEADER` | (empty) | Optional text in the PDF header bar; if unset, the bar uses the report title only (`Field Photo QC Report`) |
 
 **Vercel / Netlify are a poor fit.** Vercel serverless has a read-only filesystem except `/tmp`, a ~4.5MB request body limit (typical phone JPEGs can exceed that, even more so for a multi-file drop), short timeouts, and no sticky in-memory session. A static host like Netlify cannot run this Flask app at all without a separate API. No `vercel.json` is included on purpose — use Render (or Fly.io / Railway) instead.
 
